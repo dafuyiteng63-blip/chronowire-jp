@@ -1,0 +1,17 @@
+---
+import { EDITION_TIMES_JST, SITE_DESCRIPTION, SITE_TITLE } from '../consts';
+const currentYear = new Date().getFullYear();
+---
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div>
+      <div class="footer-brand">{SITE_TITLE}</div>
+      <p class="footer-desc">{SITE_DESCRIPTION}</p>
+    </div>
+    <div class="footer-meta">
+      <p>配信スケジュール：毎日 {EDITION_TIMES_JST.join('・')}（JST）</p>
+      <p>&copy; {currentYear} {SITE_TITLE}. Static Edition on Cloudflare Pages.</p>
+    </div>
+  </div>
+</footer>

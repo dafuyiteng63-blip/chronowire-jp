@@ -1,0 +1,74 @@
+name: Update News with Gemini API
+
+on:
+  # 1日3回定時実行（UTC指定 -> 日本時間 JST = UTC + 9時間）
+  # - UTC 23:00 = JST 08:00（朝刊便）
+  # - UTC 04:00 = JST 13:00（昼刊便）
+  # - UTC 10:00 = JST 19:00（夕刊便）
+  schedule:
+    - cron: '0 23 * * *'
+    - cron: '0 4 * * *'
+    - cron: '0 10 * * *'
+
+  # GitHub Actions 画面からの手動実行に対応
+  workflow_dispatch:
+    inputs:
+      gemini_model:
+        description: '使用するGeminiモデル名（空欄の場合はスクリプト内のデフォルト設定を使用）'
+        required: false
+        default: ''
+
+# 生成された Markdown ファイルをリポジトリへ push するために書き込み権限を付与
+permissions:
+  contents: write
+
+# 複数ジョブの同時競合を防止
+concurrency:
+  group: update-news-content
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-commit-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'scripts/requirements.txt'
+
+      - name: Install Python dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Fetch latest news via Gemini API (Google Search Grounding)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.gemini_model }}
+        run: |
+          if [ -z "${GEMINI_MODEL}" ]; then
+            unset GEMINI_MODEL
+          fi
+          python scripts/fetch_news.py
+
+      - name: Commit and push generated news (skip if no changes)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/content/news/
+
+          if git diff --staged --quiet; then
+            echo "新規または変更されたニュース記事がないため、コミットをスキップします。"
+            exit 0
+          fi
+
+          NOW_JST=$(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M JST')
+          git commit -m "chore(news): add automated news digest (${NOW_JST})"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin HEAD:"${GITHUB_REF_NAME}"

@@ -1,0 +1,65 @@
+---
+import type { CollectionEntry } from 'astro:content';
+import { formatCompactJST, formatDateTimeJST, getEditionLabel } from '../utils/date';
+
+interface Props {
+  entry: CollectionEntry<'news'>;
+  isLatest?: boolean;
+}
+
+const { entry, isLatest = false } = Astro.props;
+const { title, date, tags, summary } = entry.data;
+
+const formattedDate = formatDateTimeJST(date);
+const { isoJST } = formatCompactJST(date);
+const editionLabel = getEditionLabel(date);
+const detailUrl = `/news/${entry.id}/`;
+---
+
+<article
+  class:list={['news-card', { 'is-latest': isLatest }]}
+  id={`news-card-${entry.id}`}
+  data-news-card
+  data-tags={JSON.stringify(tags)}
+>
+  <div class="news-card-meta">
+    {isLatest && <span class="latest-badge">LATEST</span>}
+    <span class="edition-chip">{editionLabel}</span>
+    <time class="news-timestamp" datetime={isoJST}>{formattedDate}</time>
+  </div>
+
+  <h2 class="news-card-title">
+    <a href={detailUrl} id={`article-title-link-${entry.id}`}>{title}</a>
+  </h2>
+
+  <p class="news-card-summary">{summary}</p>
+
+  <div class="news-card-footer">
+    {
+      tags.length > 0 ? (
+        <ul class="tag-list" aria-label="記事タグ">
+          {tags.map((tag, idx) => (
+            <li>
+              <button
+                type="button"
+                class="tag-chip"
+                id={`card-${entry.id}-tag-${idx}`}
+                data-card-tag={tag}
+                aria-label={`タグ「${tag}」で絞り込む`}
+              >
+                #{tag}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span />
+      )
+    }
+
+    <a href={detailUrl} class="read-more-link" id={`read-more-${entry.id}`}>
+      <span>記事全文を読む</span>
+      <span class="read-more-arrow" aria-hidden="true">&rarr;</span>
+    </a>
+  </div>
+</article>

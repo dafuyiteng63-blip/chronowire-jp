@@ -1,0 +1,133 @@
+---
+import { type CollectionEntry, getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { formatCompactJST, formatDateTimeJST, getEditionLabel } from '../../utils/date';
+
+export async function getStaticPaths() {
+  const allNews = await getCollection('news');
+  // Sort newest first
+  const sorted = allNews.sort(
+    (a, b) => b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id)
+  );
+
+  return sorted.map((entry, index) => ({
+    params: { id: entry.id },
+    props: {
+      entry,
+      newerEntry: index > 0 ? sorted[index - 1] : null,
+      olderEntry: index < sorted.length - 1 ? sorted[index + 1] : null,
+    },
+  }));
+}
+
+interface Props {
+  entry: CollectionEntry<'news'>;
+  newerEntry: CollectionEntry<'news'> | null;
+  olderEntry: CollectionEntry<'news'> | null;
+}
+
+const { entry, newerEntry, olderEntry } = Astro.props;
+const { Content } = await render(entry);
+
+const { title, date, tags, summary } = entry.data;
+const formattedDate = formatDateTimeJST(date);
+const { isoJST } = formatCompactJST(date);
+const editionLabel = getEditionLabel(date);
+---
+
+<BaseLayout
+  title={title}
+  description={summary}
+  ogType="article"
+  publishedTime={isoJST}
+>
+  <div class="container">
+    <div class="article-container">
+      <nav class="breadcrumb-nav" aria-label="パンくずナビゲーション">
+        <a href="/" class="back-link" id="back-to-index-link">
+          <span aria-hidden="true">&larr;</span>
+          <span>最新ニュース一覧へ戻る</span>
+        </a>
+      </nav>
+
+      <article class="article-sheet">
+        <header class="article-header">
+          <div class="article-meta-row">
+            <span class="edition-chip">{editionLabel}</span>
+            <time class="news-timestamp" datetime={isoJST}>{formattedDate}</time>
+          </div>
+
+          <h1 class="article-title">{title}</h1>
+
+          {summary && <p class="article-summary-deck">{summary}</p>}
+
+          {
+            tags.length > 0 && (
+              <ul class="tag-list" aria-label="記事タグ">
+                {tags.map((tag, idx) => (
+                  <li>
+                    <a
+                      href={`/?tag=${encodeURIComponent(tag)}`}
+                      class="tag-chip"
+                      id={`detail-tag-${idx}`}
+                    >
+                      #{tag}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )
+          }
+        </header>
+
+        <div class="article-prose" id="article-prose-body">
+          <Content />
+        </div>
+      </article>
+
+      {
+        (olderEntry || newerEntry) && (
+          <nav class="article-pagination" aria-label="前後の記事ナビゲーション">
+            {olderEntry ? (
+              <a
+                href={`/news/${olderEntry.id}/`}
+                class="pagination-card is-prev"
+                id="older-article-link"
+              >
+                <span class="pagination-dir">&larr; 前の配信記事</span>
+                <span class="pagination-title">{olderEntry.data.title}</span>
+              </a>
+            ) : (
+              <div />
+            )}
+
+            {newerEntry ? (
+              <a
+                href={`/news/${newerEntry.id}/`}
+                class="pagination-card is-next"
+                id="newer-article-link"
+              >
+                <span class="pagination-dir">次の配信記事 &rarr;</span>
+                <span class="pagination-title">{newerEntry.data.title}</span>
+              </a>
+            ) : (
+              <div />
+            )}
+          </nav>
+        )
+      }
+    </div>
+  </div>
+</BaseLayout>
+
+<script>
+  // Safeguard: ensure any raw HTML external anchors in Markdown also open in a new tab
+  const prose = document.getElementById('article-prose-body');
+  if (prose) {
+    const anchors = prose.querySelectorAll<HTMLAnchorElement>('a[href^="http://"], a[href^="https://"]');
+    for (const anchor of anchors) {
+      anchor.setAttribute('target', '_blank');
+      anchor.setAttribute('rel', 'noopener noreferrer');
+    }
+  }
+</script>

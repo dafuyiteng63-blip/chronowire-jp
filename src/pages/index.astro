@@ -1,0 +1,225 @@
+---
+import { getCollection } from 'astro:content';
+import NewsCard from '../components/NewsCard.astro';
+import { SITE_DESCRIPTION } from '../consts';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { formatDateTimeJST } from '../utils/date';
+
+const allNews = await getCollection('news');
+const sortedNews = allNews.sort(
+  (a, b) => b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id)
+);
+
+// Aggregate tag counts
+const tagCountMap = new Map<string, number>();
+for (const entry of sortedNews) {
+  for (const tag of entry.data.tags) {
+    tagCountMap.set(tag, (tagCountMap.get(tag) ?? 0) + 1);
+  }
+}
+
+const sortedTags = Array.from(tagCountMap.entries()).sort(
+  (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja')
+);
+
+const latestUpdatedText =
+  sortedNews.length > 0 ? formatDateTimeJST(sortedNews[0].data.date) : '配信準備中';
+---
+
+<BaseLayout description={SITE_DESCRIPTION}>
+  <div class="container">
+    <section class="editorial-header" aria-labelledby="page-main-heading">
+      <div class="editorial-header-top">
+        <div>
+          <div class="editorial-kicker">Daily Automated Briefing</div>
+          <h1 class="editorial-heading" id="page-main-heading">最新ニュースダイジェスト</h1>
+          <p class="editorial-lead">
+            Google検索グラウンディングにより裏付けられた国内外の主要トピックを、朝・昼・夕の1日3回自動要約して配信します。
+          </p>
+        </div>
+
+        <div class="editorial-stats">
+          <span class="stat-badge" id="latest-delivery-badge">
+            最終配信：{latestUpdatedText}
+          </span>
+        </div>
+      </div>
+
+      {
+        sortedTags.length > 0 && (
+          <div class="filter-section" aria-label="タグによる記事の絞り込み">
+            <div class="filter-header">
+              <span class="filter-label">タグで絞り込む</span>
+              <span class="filter-status" id="filter-status-text" aria-live="polite">
+                全 {sortedNews.length} 件を表示中
+              </span>
+            </div>
+
+            <div class="tag-filter-list" role="group" aria-label="タグフィルター">
+              <button
+                type="button"
+                class="tag-filter-btn is-active"
+                id="tag-filter-all"
+                data-filter-tag=""
+                aria-pressed="true"
+              >
+                <span>すべて</span>
+                <span class="tag-count">{sortedNews.length}</span>
+              </button>
+
+              {sortedTags.map(([tag, count], idx) => (
+                <button
+                  type="button"
+                  class="tag-filter-btn"
+                  id={`tag-filter-${idx}`}
+                  data-filter-tag={tag}
+                  aria-pressed="false"
+                >
+                  <span>#{tag}</span>
+                  <span class="tag-count">{count}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+      }
+    </section>
+
+    {
+      sortedNews.length > 0 ? (
+        <section aria-label="ニュース記事一覧">
+          <div class="news-feed" id="news-feed-list">
+            {sortedNews.map((entry, index) => (
+              <NewsCard entry={entry} isLatest={index === 0} />
+            ))}
+          </div>
+
+          <div class="empty-filter-state" id="empty-filter-state" hidden>
+            <p id="empty-filter-message">選択されたタグに一致する記事が見つかりませんでした。</p>
+            <button type="button" class="reset-filter-btn" id="reset-filter-btn">
+              絞り込みを解除して全件表示
+            </button>
+          </div>
+        </section>
+      ) : (
+        <div class="empty-filter-state">
+          <p>まだニュース記事がありません。<code>scripts/fetch_news.py</code> を実行して最初の記事を生成してください。</p>
+        </div>
+      )
+    }
+  </div>
+</BaseLayout>
+
+<script>
+  function initTagFilter() {
+    const filterButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-filter-tag]')
+    );
+    const newsCards = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-news-card]')
+    );
+    const cardTagButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-card-tag]')
+    );
+    const statusText = document.getElementById('filter-status-text');
+    const emptyState = document.getElementById('empty-filter-state');
+    const emptyMessage = document.getElementById('empty-filter-message');
+    const resetBtn = document.getElementById('reset-filter-btn');
+
+    if (newsCards.length === 0) return;
+
+    function applyFilter(selectedTag: string, updateUrl = true) {
+      const normalized = selectedTag.trim();
+
+      // Update filter bar button states
+      for (const btn of filterButtons) {
+        const btnTag = btn.dataset.filterTag ?? '';
+        const isActive = btnTag === normalized;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-pressed', String(isActive));
+      }
+
+      // Filter cards
+      let visibleCount = 0;
+      for (const card of newsCards) {
+        let tags: string[] = [];
+        try {
+          tags = JSON.parse(card.dataset.tags ?? '[]');
+        } catch {
+          tags = [];
+        }
+        const matched = normalized === '' || tags.includes(normalized);
+        card.hidden = !matched;
+        if (matched) visibleCount += 1;
+      }
+
+      // Update live status counter
+      if (statusText) {
+        if (normalized === '') {
+          statusText.textContent = `全 ${visibleCount} 件を表示中`;
+        } else {
+          statusText.innerHTML = `タグ「<strong>#${escapeHtml(normalized)}</strong>」：${visibleCount} 件`;
+        }
+      }
+
+      // Handle empty state
+      if (emptyState) {
+        const isEmpty = visibleCount === 0;
+        emptyState.hidden = !isEmpty;
+        if (isEmpty && emptyMessage) {
+          emptyMessage.textContent = `タグ「#${normalized}」に一致する記事は見つかりませんでした。`;
+        }
+      }
+
+      // Sync URL query parameter for shareable filtered views
+      if (updateUrl) {
+        const url = new URL(window.location.href);
+        if (normalized === '') {
+          url.searchParams.delete('tag');
+        } else {
+          url.searchParams.set('tag', normalized);
+        }
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+
+    function escapeHtml(str: string): string {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    for (const btn of filterButtons) {
+      btn.addEventListener('click', () => {
+        const targetTag = btn.dataset.filterTag ?? '';
+        applyFilter(targetTag, true);
+      });
+    }
+
+    for (const chip of cardTagButtons) {
+      chip.addEventListener('click', () => {
+        const targetTag = chip.dataset.cardTag ?? '';
+        applyFilter(targetTag, true);
+        document.getElementById('page-main-heading')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    }
+
+    resetBtn?.addEventListener('click', () => {
+      applyFilter('', true);
+    });
+
+    // Apply initial filter if ?tag=... is present in URL
+    const initialTag = new URLSearchParams(window.location.search).get('tag');
+    if (initialTag) {
+      applyFilter(initialTag, false);
+    }
+  }
+
+  initTagFilter();
+</script>

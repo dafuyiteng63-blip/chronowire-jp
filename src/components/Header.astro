@@ -1,0 +1,43 @@
+---
+import { EDITION_TIMES_JST, SITE_TAGLINE, SITE_TITLE } from '../consts';
+
+interface Props {
+  currentPath?: string;
+}
+
+const { currentPath = Astro.url.pathname } = Astro.props;
+const isHome = currentPath === '/';
+---
+
+<header class="site-header">
+  <div class="edition-utility-bar">
+    <div class="container edition-utility-inner">
+      <div class="edition-schedule">
+        <span class="edition-schedule-dot" aria-hidden="true"></span>
+        <span>定時配信（JST）：{EDITION_TIMES_JST.join(' / ')} 自動更新</span>
+      </div>
+      <div class="edition-grounding-note">Powered by Gemini API + Google Search Grounding</div>
+    </div>
+  </div>
+
+  <div class="container masthead-inner">
+    <a href="/" class="brand-link" id="brand-home-link">
+      <span class="brand-mark">
+        <span class="brand-emblem" aria-hidden="true"></span>
+        <span class="brand-title">{SITE_TITLE}</span>
+      </span>
+      <span class="brand-tagline">{SITE_TAGLINE}</span>
+    </a>
+
+    <nav class="header-nav" aria-label="メインナビゲーション">
+      <a
+        href="/"
+        id="nav-home-link"
+        class="header-nav-link"
+        aria-current={isHome ? 'page' : undefined}
+      >
+        最新ニュース一覧
+      </a>
+    </nav>
+  </div>
+</header>

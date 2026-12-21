@@ -30,7 +30,7 @@ import yaml
 # ==============================================================================
 # 設定定数（モデル名はここの定数、または環境変数 GEMINI_MODEL で簡単に変更できます）
 # ==============================================================================
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 # 他の選択肢例: "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon" など
 
 JST = timezone(timedelta(hours=9), name="JST")

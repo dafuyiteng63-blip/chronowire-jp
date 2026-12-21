@@ -1,20 +1,22 @@
 name: Update News with Gemini API
 
 on:
-  # 1日3回定時実行（UTC指定 -> 日本時間 JST = UTC + 9時間）
+  # 1日2回定時実行（UTC指定 -> 日本時間 JST = UTC + 9時間）
   # - UTC 23:00 = JST 08:00（朝刊便）
-  # - UTC 04:00 = JST 13:00（昼刊便）
   # - UTC 10:00 = JST 19:00（夕刊便）
   schedule:
     - cron: '0 23 * * *'
-    - cron: '0 4 * * *'
     - cron: '0 10 * * *'
 
   # GitHub Actions 画面からの手動実行に対応
   workflow_dispatch:
     inputs:
       gemini_model:
-        description: '使用するGeminiモデル名（空欄の場合はスクリプト内のデフォルト設定を使用）'
+        description: '使用するGeminiモデル名（空欄の場合はスクリプト内のデフォルト gemini-helium を使用）'
+        required: false
+        default: ''
+      thinking_level:
+        description: '思考レベル MINIMAL / LOW / MEDIUM / HIGH / XHIGH（空欄の場合はデフォルト MEDIUM を使用）'
         required: false
         default: ''
 
@@ -34,10 +36,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -50,9 +52,13 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.gemini_model }}
+          GEMINI_THINKING_LEVEL: ${{ inputs.thinking_level }}
         run: |
           if [ -z "${GEMINI_MODEL}" ]; then
             unset GEMINI_MODEL
+          fi
+          if [ -z "${GEMINI_THINKING_LEVEL}" ]; then
+            unset GEMINI_THINKING_LEVEL
           fi
           python scripts/fetch_news.py
 

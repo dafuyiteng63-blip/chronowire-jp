@@ -4,10 +4,11 @@ Gemini API (Google Search Grounding 有効) を用いて最新ニュースを自
 Astro Content Collections 用の Markdown 記事 (src/content/news/YYYY-MM-DD-HHMM.md) を生成するスクリプト。
 
 必要な環境変数:
-  GEMINI_API_KEY : Google AI Studio で発行した Gemini API キー
+  GEMINI_API_KEY        : Google AI Studio で発行した Gemini API キー
 オプション環境変数:
-  GEMINI_MODEL   : 使用するモデル名（未設定時は DEFAULT_MODEL を使用）
-  PROMPT_FILE    : システムプロンプトファイルのパス（未設定時は scripts/prompt.txt）
+  GEMINI_MODEL          : 使用するモデル名（未設定時は DEFAULT_MODEL を使用）
+  GEMINI_THINKING_LEVEL : 思考レベル（MINIMAL / LOW / MEDIUM / HIGH / XHIGH、未設定時は DEFAULT_THINKING_LEVEL）
+  PROMPT_FILE           : システムプロンプトファイルのパス（未設定時は scripts/prompt.txt）
 """
 
 from __future__ import annotations
@@ -24,14 +25,18 @@ from typing import Any
 from urllib.parse import urlparse
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 import yaml
 
 # ==============================================================================
-# 設定定数（モデル名はここの定数、または環境変数 GEMINI_MODEL で簡単に変更できます）
+# 設定定数（モデル名や思考レベルはここの定数、または環境変数で簡単に変更できます）
 # ==============================================================================
 DEFAULT_MODEL = "gemini-helium"
-# 他の選択肢例: "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon" など
+# 他の選択肢例: "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon" など
+
+DEFAULT_THINKING_LEVEL = "MEDIUM"
+# 選択肢: "MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"（空文字 "" にするとモデル既定値を使用）
 
 JST = timezone(timedelta(hours=9), name="JST")
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -70,9 +75,9 @@ class GroundingSource:
 def get_edition_name(dt_jst: datetime) -> str:
     """JSTの時刻に応じた配信枠名を返す。"""
     hour = dt_jst.hour
-    if 5 <= hour < 11:
+    if 5 <= hour < 12:
         return "朝刊（午前便）"
-    if 11 <= hour < 16:
+    if 12 <= hour < 16:
         return "昼刊（午後便）"
     if 16 <= hour < 23:
         return "夕刊（夜間便）"
@@ -168,7 +173,6 @@ def normalize_metadata(
     # 1. title
     title = str(raw_meta.get("title") or "").strip()
     if not title:
-        # 本文先頭に `# 見出し` があればタイトルとして抽出し、本文からは除去
         h1_match = re.match(r"^#\s+(.+?)\s*\n+(.*)$", body, flags=re.DOTALL)
         if h1_match:
             title = h1_match.group(1).strip()
@@ -199,7 +203,6 @@ def normalize_metadata(
     # 4. summary
     summary = re.sub(r"\s+", " ", str(raw_meta.get("summary") or "")).strip()
     if not summary:
-        # 本文の最初の通常段落から要約を自動抽出
         for line in body.splitlines():
             stripped = line.strip()
             if (
@@ -227,12 +230,6 @@ def extract_grounding_data(
 ) -> tuple[list[GroundingSource], dict[int, int], list[Any], list[str]]:
     """
     Gemini API レスポンスから grounding_metadata（出典チャンク、サポート箇所、検索クエリ）を抽出する。
-
-    Returns:
-      sources: 重複排除済みの GroundingSource リスト (1始まりの連番)
-      chunk_to_source_num: grounding_chunks のインデックス -> GroundingSource.number の対応辞書
-      supports: grounding_supports のリスト
-      search_queries: 実行された検索クエリのリスト
     """
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
@@ -278,6 +275,34 @@ def extract_grounding_data(
     return sources, chunk_to_source_num, list(supports), search_queries
 
 
+def shorten_bare_urls_in_tables(body: str, uri_to_label: dict[str, str]) -> str:
+    """
+    Markdownテーブル行（| ... |）の中に生の長いURL（https://...）が直接書かれている場合、
+    表の横幅崩れを防ぐため `[媒体名](https://...)` または `[出典](https://...)` に自動短縮する。
+    """
+    formatted_lines: list[str] = []
+    bare_url_pattern = re.compile(r"(?<!\]\()(?<!\()(https?://[^\s|)\]>]+)")
+
+    for line in body.splitlines():
+        if line.lstrip().startswith("|"):
+            def replace_table_url(match: re.Match[str]) -> str:
+                url = match.group(1)
+                label = uri_to_label.get(url)
+                if not label or label == url:
+                    parsed = urlparse(url)
+                    if parsed.netloc and "vertexaisearch.cloud.google.com" not in parsed.netloc:
+                        label = parsed.netloc
+                    else:
+                        label = "出典リンク"
+                safe_label = label.replace("[", "［").replace("]", "］").replace("|", "｜")
+                return f"[{safe_label}]({url})"
+
+            line = bare_url_pattern.sub(replace_table_url, line)
+        formatted_lines.append(line)
+
+    return "\n".join(formatted_lines)
+
+
 def enrich_body_with_grounding_links(
     body: str,
     sources: list[GroundingSource],
@@ -286,15 +311,18 @@ def enrich_body_with_grounding_links(
 ) -> str:
     """
     グラウンディングメタデータの出典URLを用いて:
-      1. 本文中の未リンク引用番号（例: [1]）や grounding_supports 対応文末へのインライン出典リンク補完
-      2. 記事末尾への「参考リンク・出典」一覧セクションの自動整形・付与
+      1. テーブル内の生URLの短縮リンク化
+      2. 本文中の未リンク引用番号（例: [1]）や grounding_supports 対応文末へのインライン出典リンク補完
+      3. 記事末尾への「参考リンク・出典」一覧セクションの自動整形・付与
     を行う。
     """
+    uri_to_label = {src.uri: src.display_label for src in sources}
+    enriched = shorten_bare_urls_in_tables(body.strip(), uri_to_label)
+
     if not sources:
-        return body.strip()
+        return enriched
 
     source_by_num = {src.number: src for src in sources}
-    enriched = body.strip()
 
     # 1-A. モデルが `[1]` のような裸の引用番号を出力している場合、`[[1]](uri)` にリンク補完
     def replace_bare_citation(match: re.Match[str]) -> str:
@@ -307,19 +335,17 @@ def enrich_body_with_grounding_links(
     enriched = re.sub(r"(?<!\[)\[(\d+)\](?!\()", replace_bare_citation, enriched)
 
     # 1-B. grounding_supports のセグメントテキストに基づく安全なインライン出典リンク補完
-    # テーブル行 (|)、見出し (#)、コードブロック内は Markdown 構造保護のためスキップする
+    # 読みやすさのため1箇所あたり最大2件までに抑え、見出し・テーブル・情報源行はスキップする
     lines = enriched.splitlines()
-    in_code_block = False
 
     for support in supports:
         segment = getattr(support, "segment", None)
         chunk_indices = getattr(support, "grounding_chunk_indices", None) or []
         seg_text = str(getattr(segment, "text", "") or "").strip() if segment else ""
 
-        if len(seg_text) < 12 or "\n" in seg_text:
+        if len(seg_text) < 15 or "\n" in seg_text:
             continue
 
-        # このセグメントに対応する出典番号（重複排除・最大3件まで）
         cite_nums: list[int] = []
         for c_idx in chunk_indices:
             s_num = chunk_to_source_num.get(c_idx)
@@ -329,7 +355,7 @@ def enrich_body_with_grounding_links(
             continue
 
         citation_badge = " " + "".join(
-            f"[[{num}]]({source_by_num[num].uri})" for num in cite_nums[:3]
+            f"[[{num}]]({source_by_num[num].uri})" for num in cite_nums[:2]
         )
 
         in_code_block = False
@@ -340,12 +366,10 @@ def enrich_body_with_grounding_links(
                 continue
             if in_code_block:
                 continue
-            # 見出しやテーブル行は崩れ防止のためスキップ
-            if stripped_line.startswith(("#", "|")):
+            if stripped_line.startswith(("#", "|", ">")) or "**情報源**" in stripped_line or "**主な情報源**" in stripped_line:
                 continue
             if seg_text in line:
-                # 既に同じ出典URLまたはバッジが付与されていればスキップ
-                if any(source_by_num[num].uri in line for num in cite_nums[:3]):
+                if any(source_by_num[num].uri in line for num in cite_nums[:2]):
                     break
                 lines[i] = line.replace(seg_text, f"{seg_text}{citation_badge}", 1)
                 break
@@ -383,6 +407,7 @@ def build_markdown_document(frontmatter: dict[str, Any], body: str) -> str:
 def generate_grounded_news(
     api_key: str,
     model_name: str,
+    thinking_level: str,
     system_prompt: str,
     now_jst: datetime,
     max_retries: int = 3,
@@ -395,20 +420,27 @@ def generate_grounded_news(
     user_prompt = (
         f"現在日時（日本時間 JST）: {now_jst.strftime('%Y年%m月%d日 %H:%M')}（{edition}）\n"
         "Google検索を使用して最新の主要ニュースを調査し、"
-        "指示されたフォーマットに従って本日のニュースダイジェスト記事を作成してください。"
+        "指示されたフォーマットと読みやすさのルールに従って本日のニュースレポート記事を作成してください。"
     )
+
+    thinking_cfg = None
+    normalized_level = thinking_level.strip().upper()
+    if normalized_level and normalized_level != "NONE":
+        thinking_cfg = types.ThinkingConfig(thinking_level=normalized_level)
 
     config = types.GenerateContentConfig(
         system_instruction=system_prompt,
         tools=[grounding_tool],
+        thinking_config=thinking_cfg,
         temperature=0.3,
     )
 
     last_error: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
+            level_label = normalized_level if thinking_cfg else "DEFAULT"
             print(
-                f"[INFO] Gemini API 呼び出し中 (model={model_name}, attempt={attempt}/{max_retries})..."
+                f"[INFO] Gemini API 呼び出し中 (model={model_name}, thinking_level={level_label}, attempt={attempt}/{max_retries})..."
             )
             response = client.models.generate_content(
                 model=model_name,
@@ -418,15 +450,22 @@ def generate_grounded_news(
             if not getattr(response, "text", None):
                 raise RuntimeError("Gemini API から空のテキストレスポンスが返されました。")
             return response
+        except genai_errors.ClientError as exc:
+            # 429 (レート制限) 以外の 4xx エラー（400/401/403/404 等）はリトライせず即時エラーにする
+            status_code = getattr(exc, "code", None)
+            if status_code != 429:
+                raise RuntimeError(f"Gemini API クライアントエラー ({status_code}): {exc}") from exc
+            last_error = exc
         except Exception as exc:  # noqa: BLE001
             last_error = exc
-            if attempt < max_retries:
-                wait_sec = 2**attempt
-                print(
-                    f"[WARN] API 呼び出しに失敗しました ({exc})。{wait_sec}秒後にリトライします...",
-                    file=sys.stderr,
-                )
-                time.sleep(wait_sec)
+
+        if attempt < max_retries:
+            wait_sec = 2**attempt
+            print(
+                f"[WARN] API 呼び出しに失敗しました ({last_error})。{wait_sec}秒後にリトライします...",
+                file=sys.stderr,
+            )
+            time.sleep(wait_sec)
 
     raise RuntimeError(f"Gemini API の呼び出しに {max_retries} 回失敗しました: {last_error}") from last_error
 
@@ -445,23 +484,23 @@ def build_dry_run_mock_response(now_jst: datetime) -> Any:
 
     seg_line = "国内の主要クラウド事業者は次世代AIデータセンターへの投資計画を相次いで発表しました。"
     sample_text = f"""---
-title: "【Dry Run検証】次世代AIインフラ投資と国内テクノロジー動向 ({now_jst.strftime('%m/%d %H:%M')})"
+title: "【Dry Run検証】次世代AIインフラ投資と国内エネルギー動向 ({now_jst.strftime('%m/%d %H:%M')})"
 tags:
-  - "AI・テクノロジー"
-  - "クラウド"
-  - "動作確認"
+  - "CCS"
+  - "電力業界"
+  - "カーボンニュートラル"
 summary: "ローカルテスト（--dry-run）で生成された検証用ニュース記事です。YAML Frontmatterおよびグラウンディング出典リンクの自動整形動作を確認できます。"
 ---
 
 ## 本日のハイライト
 
 - **AIデータセンター投資**：{seg_line}
-- **オープン標準の策定**：産業横断でのAIガバナンス指針の改定案が公開されました [2]。
+- **オープン標準の策定**：産業横断でのガバナンス指針の改定案が公開されました [2]。
 
-| 分野 | トピック | 注目ポイント |
-| :--- | :--- | :--- |
-| AIインフラ | 国内データセンター増強 | 省電力液冷サーバーの導入拡大 |
-| ガバナンス | 運用ガイドライン改定 | 検索グラウンディング等の出典明示を推奨 |
+| 分野 | トピック | 注目ポイント | 出典 |
+| :--- | :--- | :--- | :--- |
+| AIインフラ | 国内データセンター増強 | 省電力液冷サーバーの導入拡大 | https://ai.google.dev/gemini-api/docs/google-search |
+| ガバナンス | 運用ガイドライン改定 | 検索グラウンディング等の出典明示を推奨 | [Astro Docs](https://docs.astro.build/ja/guides/content-collections/) |
 
 ## 主要ニュース詳細
 
@@ -478,7 +517,7 @@ summary: "ローカルテスト（--dry-run）で生成された検証用ニュ�
             types.GroundingChunk(
                 web=types.GroundingChunkWeb(
                     uri="https://ai.google.dev/gemini-api/docs/google-search",
-                    title="Grounding with Google Search - Gemini API Documentation",
+                    title="Grounding with Google Search",
                     domain="ai.google.dev",
                 )
             ),
@@ -515,6 +554,11 @@ def parse_args() -> argparse.Namespace:
         "--model",
         default=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
         help=f"使用する Gemini モデル名 (デフォルト: 環境変数 GEMINI_MODEL または {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--thinking-level",
+        default=os.environ.get("GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL),
+        help=f"思考レベル MINIMAL/LOW/MEDIUM/HIGH/XHIGH (デフォルト: {DEFAULT_THINKING_LEVEL})",
     )
     parser.add_argument(
         "--prompt",
@@ -561,6 +605,7 @@ def main() -> int:
         response = generate_grounded_news(
             api_key=api_key,
             model_name=args.model,
+            thinking_level=args.thinking_level,
             system_prompt=system_prompt,
             now_jst=now_jst,
         )

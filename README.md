@@ -1,6 +1,6 @@
 # ChronoWire JP — Gemini API × Cloudflare Pages 自動更新ニュースサイト
 
-Gemini API（**Google検索グラウンディング / Google Search Grounding** 有効）を用いて1日3回（JST 08:00 / 13:00 / 19:00）最新ニュースを自動収集・要約し、GitHub Actions経由で **Cloudflare Pages** 上に静的Webサイトとして自動公開・更新するプロジェクト一式です。
+Gemini API（**Google検索グラウンディング / Google Search Grounding** 有効）を用いて1日2回（JST 08:00 / 19:00）最新ニュースを自動収集・解説し、GitHub Actions経由で **Cloudflare Pages** 上に静的Webサイトとして自動公開・更新するプロジェクト一式です。
 
 ---
 
@@ -152,10 +152,9 @@ GitHub Actions から Gemini API を安全に呼び出すため、リポジト�
 5. ジョブが緑色のチェック（成功）になり、`src/content/news/` に新しい `YYYY-MM-DD-HHMM.md` が自動コミットされていれば完了です。
 
 > **定時実行スケジュールについて**  
-> `.github/workflows/update-news.yml` では毎日3回、以下の時刻に自動実行されるよう設定しています（GitHub Actions の仕様により数分〜十数分前後する場合があります）。
-> - **JST 08:00**（UTC `23:00` / cron: `'0 23 * * *'`）
-> - **JST 13:00**（UTC `04:00` / cron: `'0 4 * * *'`）
-> - **JST 19:00**（UTC `10:00` / cron: `'0 10 * * *'`）
+> `.github/workflows/update-news.yml` では毎日2回（朝・夕）、以下の時刻に自動実行されるよう設定しています（GitHub Actions の仕様により数分〜十数分前後する場合があります）。
+> - **JST 08:00**（UTC `23:00` / cron: `'0 23 * * *'`）— 朝刊便
+> - **JST 19:00**（UTC `10:00` / cron: `'0 10 * * *'`）— 夕刊便
 
 ---
 
@@ -167,7 +166,7 @@ GitHub リポジトリに新しいニュース記事（`.md`）がコミット�
 
 1. [Cloudflare ダッシュボード](https://dash.cloudflare.com/) にログインします。
 2. 左メニューの **[Workers & Pages]**（または **[Compute (Workers)]** > **[Workers & Pages]**）を開き、**[Create]**（作成）をクリックします。
-3. 上部の **[Pages]** タブを選択し、**[Connect to Git]**（Git に接続 / 既存の Git リポジトリをインポート）をクリックします。
+3. 画面下部の **「Looking to deploy Pages? Get started」** から **[Pages]** 作成画面に進み、**[Import an existing Git repository]** をクリックします。
 4. GitHub アカウントを連携し、作成したニュースサイトのリポジトリを選択して **[Begin setup]** をクリックします。
 
 ### ステップ 2：ビルド設定の入力
@@ -189,7 +188,7 @@ GitHub リポジトリに新しいニュース記事（`.md`）がコミット�
 ### ステップ 3：デプロイ完了と自動更新の確認
 
 1. **[Save and Deploy]** をクリックすると初回ビルドが開始され、1〜2分ほどで `https://<プロジェクト名>.pages.dev` にサイトが公開されます。
-2. 以降は GitHub Actions が1日3回 `src/content/news/YYYY-MM-DD-HHMM.md` を自動コミット＆プッシュするたびに、Cloudflare Pages が変更を検知して自動的に再ビルド・エッジ配信を更新します。
+2. 以降は GitHub Actions が1日2回 `src/content/news/YYYY-MM-DD-HHMM.md` を自動コミット＆プッシュするたびに、Cloudflare Pages が変更を検知して自動的に再ビルド・エッジ配信を更新します。
 
 ---
 
@@ -197,5 +196,4 @@ GitHub リポジトリに新しいニュース記事（`.md`）がコミット�
 
 - **サイト名・説明文の変更**：[`src/consts.ts`](./src/consts.ts) の `SITE_TITLE`・`SITE_TAGLINE`・`SITE_DESCRIPTION` を編集します。
 - **収集するニュースジャンルや文体の変更**：[`scripts/prompt.txt`](./scripts/prompt.txt) を編集します。
-- **Gemini モデルの変更**：[`scripts/fetch_news.py`](./scripts/fetch_news.py) 冒頭の `DEFAULT_MODEL` を編集します。
-- **動作確認用ダミー記事の削除**：本番運用を開始する際は `src/content/news/2026-12-18-0800.md` と `src/content/news/2026-12-18-1300.md` を削除して Git へコミットしてください。
+- **Gemini モデル・思考レベルの変更**：[`scripts/fetch_news.py`](./scripts/fetch_news.py) 冒頭の `DEFAULT_MODEL`（初期値: `gemini-helium`）および `DEFAULT_THINKING_LEVEL`（初期値: `MEDIUM`）を編集します。

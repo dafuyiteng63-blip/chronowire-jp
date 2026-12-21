@@ -700,24 +700,30 @@ img {
 }
 
 .article-prose h3 {
-  margin: 1.85rem 0 0.75rem;
-  padding-left: 0.65rem;
+  margin: 2.2rem 0 0.9rem;
+  padding: 0.15rem 0 0.15rem 0.75rem;
   border-left: 3px solid var(--color-accent);
-  font-size: 1.14rem;
+  font-family: var(--font-serif);
+  font-size: 1.2rem;
   font-weight: 700;
   line-height: 1.5;
   color: var(--color-ink);
 }
 
 .article-prose h4 {
-  margin: 1.4rem 0 0.5rem;
-  font-size: 1.02rem;
+  margin: 1.45rem 0 0.55rem;
+  padding: 0.25rem 0.65rem;
+  background-color: var(--color-surface-subtle);
+  border-left: 3px solid var(--color-primary);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: 1rem;
   font-weight: 700;
+  line-height: 1.5;
   color: var(--color-primary);
 }
 
 .article-prose p {
-  margin: 0 0 1.25rem;
+  margin: 0 0 1.2rem;
 }
 
 .article-prose strong {
@@ -753,13 +759,26 @@ img {
 /* Lists */
 .article-prose ul,
 .article-prose ol {
-  margin: 0 0 1.4rem;
+  margin: 0 0 1.35rem;
   padding-left: 1.5rem;
 }
 
 .article-prose li {
   margin-bottom: 0.5rem;
   padding-left: 0.2rem;
+}
+
+/* Compact 2-column reference index when trailing reference list has 8+ items */
+.article-prose hr ~ h2 + ol:has(li:nth-child(8)) {
+  columns: 2 260px;
+  column-gap: 2.25rem;
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.article-prose hr ~ h2 + ol:has(li:nth-child(8)) li {
+  break-inside: avoid;
+  margin-bottom: 0.38rem;
 }
 
 .article-prose ul > li::marker {

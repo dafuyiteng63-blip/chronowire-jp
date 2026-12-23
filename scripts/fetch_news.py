@@ -38,6 +38,10 @@ DEFAULT_MODEL = "gemini-helium"
 DEFAULT_THINKING_LEVEL = "MEDIUM"
 # 選択肢: "MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"（空文字 "" にするとモデル既定値を使用）
 
+# 重複排除のために参照する直近記事の最大件数と最大文字数（入力トークン肥大化・コスト増を防止）
+RECENT_ARTICLES_LIMIT = 6       # 直近6回分（1日2回配信で約3日分）を参照
+MAX_RECENT_DIGEST_CHARS = 2600  # 最大約2,600文字（約1,300〜1,600トークン＝1回あたり約0.2〜0.3円以下）に制限
+
 JST = timezone(timedelta(hours=9), name="JST")
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
@@ -76,11 +80,11 @@ def get_edition_name(dt_jst: datetime) -> str:
     """JSTの時刻に応じた配信枠名を返す。"""
     hour = dt_jst.hour
     if 5 <= hour < 12:
-        return "朝刊（午前便）"
-    if 12 <= hour < 16:
+        return "朝刊（07:00便）"
+    if 12 <= hour < 15:
         return "昼刊（午後便）"
-    if 16 <= hour < 23:
-        return "夕刊（夜間便）"
+    if 15 <= hour < 23:
+        return "夕刊（16:00便）"
     return "深夜便"
 
 
@@ -95,6 +99,96 @@ def load_system_prompt(prompt_path: Path) -> str:
     if not content:
         raise ValueError(f"プロンプトファイルが空です: {prompt_path}")
     return content
+
+
+def strip_markdown_links(text: str) -> str:
+    """Markdownリンク `[label](url)` や引用バッジ `[[1]](url)` からURLを除去してテキストのみ残す。"""
+    # `[[1]](url)` のような引用番号リンクは丸ごと除去
+    no_cite = re.sub(r"\s*\[\[\d+\]\]\([^)]+\)", "", text)
+    # 通常の `[label](url)` は `label` のみ残す
+    no_links = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", no_cite)
+    # 裸のURLも除去
+    no_raw_urls = re.sub(r"https?://\S+", "", no_links)
+    return re.sub(r"\s+", " ", no_raw_urls).strip()
+
+
+def build_recent_topics_digest(
+    news_dir: Path,
+    max_articles: int = RECENT_ARTICLES_LIMIT,
+    max_chars: int = MAX_RECENT_DIGEST_CHARS,
+) -> str:
+    """
+    直近の配信済み記事（src/content/news/*.md）から、タイトル・各トピック見出し・1行要点のみを
+    超軽量なダイジェストとして抽出する（本文や長いURLは一切含めず入力トークンコストを最小化）。
+    """
+    if not news_dir.is_dir():
+        return ""
+
+    md_files = sorted(news_dir.glob("*.md"), key=lambda p: p.name, reverse=True)[:max_articles]
+    if not md_files:
+        return ""
+
+    entries_text: list[str] = []
+    total_chars = 0
+
+    for idx, md_path in enumerate(md_files):
+        try:
+            raw_content = md_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        meta, body = parse_frontmatter_and_body(raw_content)
+        article_title = strip_markdown_links(str(meta.get("title") or md_path.stem))
+        date_val = str(meta.get("date") or md_path.stem)[:16].replace("T", " ")
+
+        # 本文から番号付きトピック見出し（### 1. ... / #### 1. ...）と直後の【要点】を抽出
+        topics: list[str] = []
+        lines = body.splitlines()
+        for i, line in enumerate(lines):
+            heading_match = re.match(r"^#{3,4}\s*(\d+\.\s*.+)$", line.strip())
+            if not heading_match:
+                continue
+
+            heading_text = strip_markdown_links(heading_match.group(1))
+            point_text = ""
+
+            # 直近2記事（直近1日分）は続報判定の精度向上のため1行【要点】（最大58文字）も添え、3〜6記事目は見出しのみで軽量化する
+            if idx < 2:
+                for lookahead in lines[i + 1 : i + 6]:
+                    la_stripped = lookahead.strip()
+                    if la_stripped.startswith("#"):
+                        break
+                    if "【要点】" in la_stripped:
+                        cleaned_point = strip_markdown_links(la_stripped)
+                        cleaned_point = re.sub(r"^\*+\s*【要点】\s*\*+\s*:?\s*", "", cleaned_point)
+                        cleaned_point = cleaned_point.replace("【要点】", "").strip()
+                        if len(cleaned_point) > 58:
+                            cleaned_point = cleaned_point[:58] + "…"
+                        point_text = cleaned_point
+                        break
+
+            if point_text:
+                topics.append(f"  - {heading_text}（既報内容: {point_text}）")
+            else:
+                topics.append(f"  - {heading_text}")
+
+        # もし番号付き見出しが見つからない旧形式記事の場合は summary だけ使う
+        if not topics:
+            summary_fallback = strip_markdown_links(str(meta.get("summary") or ""))[:110]
+            if summary_fallback:
+                topics.append(f"  - 要約: {summary_fallback}")
+
+        block = f"■ {date_val} 配信：{article_title}\n" + "\n".join(topics)
+        if total_chars + len(block) > max_chars:
+            remaining = max_chars - total_chars
+            if remaining > 120:
+                entries_text.append(block[:remaining].rsplit("\n", 1)[0])
+            break
+
+        entries_text.append(block)
+        total_chars += len(block) + 1
+
+    return "\n".join(entries_text).strip()
 
 
 def strip_outer_markdown_fence(text: str) -> str:
@@ -404,24 +498,39 @@ def build_markdown_document(frontmatter: dict[str, Any], body: str) -> str:
     return f"---\n{yaml_str}\n---\n\n{body.strip()}\n"
 
 
+def build_user_prompt(now_jst: datetime, recent_topics_digest: str) -> str:
+    """現在時刻と直近の配信済みトピック一覧（軽量ダイジェスト）を組み合わせたユーザープロンプトを生成する。"""
+    edition = get_edition_name(now_jst)
+    parts = [
+        f"現在日時（日本時間 JST）: {now_jst.strftime('%Y年%m月%d日 %H:%M')}（{edition}）",
+        "Google検索を使用して最新の主要ニュースを調査し、指示されたフォーマットと読みやすさのルールに従って本日のニュースレポート記事を作成してください。",
+    ]
+
+    if recent_topics_digest:
+        parts.append(
+            "\n# 直近の配信済みトピック一覧（重複排除・続報判定用）\n"
+            "以下は直近の配信で既に取り上げたトピックです。\n"
+            "- **単純な重複・再掲の禁止**：下記と実質的に同じ発表・同じ出来事の焼き直しは取り上げないでください。"
+            "代わりに、まだ取り上げていない新しい発表・別企業/別地域のプロジェクト・最新の審議会/市場データ・技術動向を検索して発掘してください。\n"
+            "- **有益な「続報」は掲載OK**：既報トピックであっても、前回配信以降に**新たな事実・進展（追加の公式発表、具体的な金額・条件・設計詳細の新たな判明、他社・政府・市場の新たな反応、後続資料の公開など）**が確認できた場合は、見出し先頭に **`【続報】`** を付けて取り上げてください。"
+            "その際、既報の基本概要のおさらいは1文にとどめ、**「前回から何が新しく判明・進展したのか（差分と新たな示唆）」**を中心に解説してください。\n\n"
+            f"{recent_topics_digest}"
+        )
+
+    return "\n".join(parts)
+
+
 def generate_grounded_news(
     api_key: str,
     model_name: str,
     thinking_level: str,
     system_prompt: str,
-    now_jst: datetime,
+    user_prompt: str,
     max_retries: int = 3,
 ) -> Any:
     """Google Search Grounding を有効にして Gemini API を呼び出す。"""
     client = genai.Client(api_key=api_key)
     grounding_tool = types.Tool(google_search=types.GoogleSearch())
-
-    edition = get_edition_name(now_jst)
-    user_prompt = (
-        f"現在日時（日本時間 JST）: {now_jst.strftime('%Y年%m月%d日 %H:%M')}（{edition}）\n"
-        "Google検索を使用して最新の主要ニュースを調査し、"
-        "指示されたフォーマットと読みやすさのルールに従って本日のニュースレポート記事を作成してください。"
-    )
 
     thinking_cfg = None
     normalized_level = thinking_level.strip().upper()
@@ -451,7 +560,6 @@ def generate_grounded_news(
                 raise RuntimeError("Gemini API から空のテキストレスポンスが返されました。")
             return response
         except genai_errors.ClientError as exc:
-            # 429 (レート制限) 以外の 4xx エラー（400/401/403/404 等）はリトライせず即時エラーにする
             status_code = getattr(exc, "code", None)
             if status_code != 429:
                 raise RuntimeError(f"Gemini API クライアントエラー ({status_code}): {exc}") from exc
@@ -502,9 +610,11 @@ summary: "ローカルテスト（--dry-run）で生成された検証用ニュ�
 | AIインフラ | 国内データセンター増強 | 省電力液冷サーバーの導入拡大 | https://ai.google.dev/gemini-api/docs/google-search |
 | ガバナンス | 運用ガイドライン改定 | 検索グラウンディング等の出典明示を推奨 | [Astro Docs](https://docs.astro.build/ja/guides/content-collections/) |
 
-## 主要ニュース詳細
+## 【最重点】CCS（二酸化炭素回収・貯留）動向
 
 ### 1. 次世代AIデータセンター投資が加速
+
+**【要点】** 製造業および金融機関向けの推論需要拡大を受け、国内拠点での脱炭素電源・計算資源の増強が進んでいます。
 
 製造業および金融機関向けの推論需要の拡大を受け、国内拠点での計算資源増強が進んでいます。
 
@@ -588,8 +698,20 @@ def main() -> int:
     print(f"[INFO] プロンプト読み込み完了: {args.prompt}")
     print(f"[INFO] 実行時刻 (JST): {now_jst.isoformat(timespec='seconds')}")
 
+    recent_digest = build_recent_topics_digest(args.output_dir)
+    if recent_digest:
+        print(
+            f"[INFO] 直近記事から重複排除用ダイジェストを抽出しました ({len(recent_digest)} 文字)"
+        )
+    user_prompt = build_user_prompt(now_jst, recent_digest)
+
     if args.dry_run:
         print("[INFO] --dry-run モードで実行します（API呼び出しおよびファイル書き込みは行いません）。")
+        if recent_digest:
+            print("\n[DRY-RUN] モデルへ渡す既報トピック一覧ダイジェスト:")
+            print("-" * 72)
+            print(recent_digest)
+            print("-" * 72)
         response = build_dry_run_mock_response(now_jst)
     else:
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -607,7 +729,7 @@ def main() -> int:
             model_name=args.model,
             thinking_level=args.thinking_level,
             system_prompt=system_prompt,
-            now_jst=now_jst,
+            user_prompt=user_prompt,
         )
 
     raw_meta, raw_body = parse_frontmatter_and_body(response.text)

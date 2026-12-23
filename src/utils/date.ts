@@ -56,8 +56,8 @@ export function getEditionLabel(date: Date): string {
   }).format(date);
   const hour = Number.parseInt(hourStr, 10) % 24;
 
-  if (hour >= 5 && hour < 11) return '朝刊ダイジェスト';
-  if (hour >= 11 && hour < 16) return '昼刊ダイジェスト';
-  if (hour >= 16 && hour < 23) return '夕刊ダイジェスト';
+  if (hour >= 5 && hour < 12) return '朝刊ダイジェスト';
+  if (hour >= 12 && hour < 15) return '昼刊ダイジェスト';
+  if (hour >= 15 && hour < 23) return '夕刊ダイジェスト';
   return '深夜ダイジェスト';
 }

@@ -2,13 +2,13 @@ name: Update News with Gemini API
 
 on:
   # 1日2回定時実行（UTC指定 -> 日本時間 JST = UTC + 9時間）
-  # - UTC 23:00 = JST 08:00（朝刊便）
-  # - UTC 10:00 = JST 19:00（夕刊便）
+  # - UTC 22:00（前日） = JST 07:00（朝刊便）
+  # - UTC 07:00（当日） = JST 16:00（夕刊便）
   schedule:
-    - cron: '0 23 * * *'
-    - cron: '0 10 * * *'
+    - cron: '0 22 * * *'
+    - cron: '0 7 * * *'
 
-  # GitHub Actions 画面からの手動実行に対応
+  # GitHub Actions 画面または外部スケジューラ（API）からの実行に対応
   workflow_dispatch:
     inputs:
       gemini_model:

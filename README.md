@@ -1,6 +1,6 @@
 # ChronoWire JP — Gemini API × Cloudflare Pages 自動更新ニュースサイト
 
-Gemini API（**Google検索グラウンディング / Google Search Grounding** 有効）を用いて1日2回（JST 08:00 / 19:00）最新ニュースを自動収集・解説し、GitHub Actions経由で **Cloudflare Pages** 上に静的Webサイトとして自動公開・更新するプロジェクト一式です。
+Gemini API（**Google検索グラウンディング / Google Search Grounding** 有効）を用いて1日2回（JST 07:00 / 16:00）最新ニュースを自動収集・解説し、GitHub Actions経由で **Cloudflare Pages** 上に静的Webサイトとして自動公開・更新するプロジェクト一式です。
 
 ---
 
@@ -152,9 +152,11 @@ GitHub Actions から Gemini API を安全に呼び出すため、リポジト�
 5. ジョブが緑色のチェック（成功）になり、`src/content/news/` に新しい `YYYY-MM-DD-HHMM.md` が自動コミットされていれば完了です。
 
 > **定時実行スケジュールについて**  
-> `.github/workflows/update-news.yml` では毎日2回（朝・夕）、以下の時刻に自動実行されるよう設定しています（GitHub Actions の仕様により数分〜十数分前後する場合があります）。
-> - **JST 08:00**（UTC `23:00` / cron: `'0 23 * * *'`）— 朝刊便
-> - **JST 19:00**（UTC `10:00` / cron: `'0 10 * * *'`）— 夕刊便
+> `.github/workflows/update-news.yml` では毎日2回（朝・夕）、以下の時刻に自動実行されるよう設定しています。
+> - **JST 07:00**（UTC `22:00` / cron: `'0 22 * * *'`）— 朝刊便
+> - **JST 16:00**（UTC `07:00` / cron: `'0 7 * * *'`）— 夕刊便
+>
+> ※GitHub Actions 標準の `schedule`（cron）は共有キューの混雑状況により数十分〜数時間遅延して起動する場合があります。分単位で正確な時刻（7:00 / 16:00 ジャスト）に起動したい場合は、Cloudflare Workers の Cron Triggers や `cron-job.org` などの外部無料スケジューラから GitHub REST API の `workflow_dispatch` エンドポイントを叩く構成（その際は `update-news.yml` の `schedule:` をコメントアウト）に切り替えることで秒単位の定刻実行が可能です。
 
 ---
 

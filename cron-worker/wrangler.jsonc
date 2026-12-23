@@ -1,0 +1,23 @@
+{
+  // ChronoWire JP 定刻配信トリガー（Cloudflare Workers 無料枠で動作）
+  // GitHub Actions 標準の on.schedule で発生する数十分〜数時間のキュー遅延を回避し、
+  // 毎日 07:00 / 16:00 (JST) ジャストに本番サイトへ記事が反映されるよう4分前に workflow_dispatch を起動します。
+  "name": "chronowire-jp-cron",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": [
+      "56 21 * * *", // UTC 21:56 = JST 06:56 起動 -> 07:00 JST ジャスト本番反映
+      "56 6 * * *"   // UTC 06:56 = JST 15:56 起動 -> 16:00 JST ジャスト本番反映
+    ]
+  },
+  "vars": {
+    "GITHUB_OWNER": "dafuyiteng63-blip",
+    "GITHUB_REPO": "chronowire-jp",
+    "GITHUB_WORKFLOW": "update-news.yml",
+    "GITHUB_REF": "main"
+  }
+}

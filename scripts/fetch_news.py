@@ -9,6 +9,7 @@ Astro Content Collections 用の Markdown 記事 (src/content/news/YYYY-MM-DD-HH
   GEMINI_MODEL          : 使用するモデル名（未設定時は DEFAULT_MODEL を使用）
   GEMINI_THINKING_LEVEL : 思考レベル（MINIMAL / LOW / MEDIUM / HIGH / XHIGH、未設定時は DEFAULT_THINKING_LEVEL）
   PROMPT_FILE           : システムプロンプトファイルのパス（未設定時は scripts/prompt.txt）
+  SCHEDULED_SLOT        : 定時配信枠（"07:00" または "16:00"。事前生成時に公開時刻をジャストに揃える＆重複起動を防止）
 """
 
 from __future__ import annotations
@@ -41,6 +42,14 @@ DEFAULT_THINKING_LEVEL = "MEDIUM"
 # 重複排除のために参照する直近記事の最大件数と最大文字数（入力トークン肥大化・コスト増を防止）
 RECENT_ARTICLES_LIMIT = 6       # 直近6回分（1日2回配信で約3日分）を参照
 MAX_RECENT_DIGEST_CHARS = 2600  # 最大約2,600文字（約1,300〜1,600トークン＝1回あたり約0.2〜0.3円以下）に制限
+
+# GitHub Actions の schedule (UTC cron) と日本時間 (JST) 定時配信枠の対応表
+CRON_TO_SLOT_JST: dict[str, str] = {
+    "56 21 * * *": "07:00",
+    "0 22 * * *": "07:00",
+    "56 6 * * *": "16:00",
+    "0 7 * * *": "16:00",
+}
 
 JST = timezone(timedelta(hours=9), name="JST")
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -86,6 +95,74 @@ def get_edition_name(dt_jst: datetime) -> str:
     if 15 <= hour < 23:
         return "夕刊（16:00便）"
     return "深夜便"
+
+
+def resolve_scheduled_slot(
+    raw_slot: str,
+    github_event_name: str = "",
+    github_event_schedule: str = "",
+) -> str:
+    """
+    明示指定された定時枠（例: "07:00", "16:00"）または GitHub Actions の schedule イベントから
+    対象となる JST 定時配信枠（"HH:MM"）を解決する。手動の即時テスト実行時は空文字 "" を返す。
+    """
+    cleaned = raw_slot.strip()
+    if cleaned:
+        match = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", cleaned)
+        if not match:
+            raise ValueError(
+                f"無効な --scheduled-slot 形式です: '{raw_slot}'（'07:00' や '16:00' の形式で指定してください）"
+            )
+        return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+
+    if github_event_name.strip() == "schedule":
+        return CRON_TO_SLOT_JST.get(github_event_schedule.strip(), "")
+
+    return ""
+
+
+def compute_slot_datetime_jst(now_jst: datetime, slot_hhmm: str) -> datetime:
+    """
+    現在時刻 (JST) と定時枠 ("HH:MM") から、今回の実行が対象とする基準日時 (JST) を算出する。
+    - 事前トリガー（例: 06:56 起動 -> 同日 07:00）に対応
+    - GitHub Actions schedule の大幅遅延で日付を跨いだ場合（例: 16:00枠が翌02:00に起動 -> 前日 16:00）にも対応
+    """
+    hour_str, minute_str = slot_hhmm.split(":")
+    candidate = now_jst.replace(
+        hour=int(hour_str),
+        minute=int(minute_str),
+        second=0,
+        microsecond=0,
+    )
+    if (candidate - now_jst) > timedelta(hours=2):
+        return candidate - timedelta(days=1)
+    if (now_jst - candidate) > timedelta(hours=20):
+        return candidate + timedelta(days=1)
+    return candidate
+
+
+def find_existing_slot_article(
+    news_dir: Path,
+    slot_dt_jst: datetime,
+    check_newer_articles: bool = False,
+) -> Path | None:
+    """
+    対象の定時配信枠の記事が既に生成済みかを確認し、存在する場合はそのパスを返す。
+    GitHub Actions の遅延 schedule フォールバック実行時（check_newer_articles=True）は、
+    対象枠の15分前以降に別の記事が配信済みの場合も重複防止のためスキップ対象とする。
+    """
+    exact_path = news_dir / f"{slot_dt_jst.strftime('%Y-%m-%d-%H%M')}.md"
+    if exact_path.is_file():
+        return exact_path
+
+    if check_newer_articles and news_dir.is_dir():
+        cutoff_stem = (slot_dt_jst - timedelta(minutes=15)).strftime("%Y-%m-%d-%H%M")
+        for md_path in sorted(news_dir.glob("*.md"), key=lambda p: p.name, reverse=True):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{4}", md_path.stem):
+                if md_path.stem >= cutoff_stem:
+                    return md_path
+
+    return None
 
 
 def load_system_prompt(prompt_path: Path) -> str:
@@ -683,6 +760,16 @@ def parse_args() -> argparse.Namespace:
         help="生成した Markdown の保存先ディレクトリ (デフォルト: src/content/news)",
     )
     parser.add_argument(
+        "--scheduled-slot",
+        default=os.environ.get("SCHEDULED_SLOT", ""),
+        help="定時配信枠（例: 07:00 または 16:00）。事前起動時に公開時刻をジャストに揃え、同枠の重複生成を防止します。",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="定時配信枠の記事が既に存在する場合でもスキップせず生成を実行します。",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Gemini API を呼び出さずモックデータで変換・整形ロジックをテストし標準出力へ表示します（ファイル保存なし）。",
@@ -694,16 +781,50 @@ def main() -> int:
     args = parse_args()
     now_jst = datetime.now(JST)
 
+    github_event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    github_event_schedule = os.environ.get("GITHUB_EVENT_SCHEDULE", "").strip()
+    scheduled_slot = resolve_scheduled_slot(
+        args.scheduled_slot,
+        github_event_name=github_event_name,
+        github_event_schedule=github_event_schedule,
+    )
+
     system_prompt = load_system_prompt(args.prompt)
     print(f"[INFO] プロンプト読み込み完了: {args.prompt}")
     print(f"[INFO] 実行時刻 (JST): {now_jst.isoformat(timespec='seconds')}")
+
+    publish_dt_jst = now_jst
+    if scheduled_slot:
+        slot_dt_jst = compute_slot_datetime_jst(now_jst, scheduled_slot)
+        is_fallback_schedule = github_event_name == "schedule"
+        existing_article = find_existing_slot_article(
+            args.output_dir,
+            slot_dt_jst,
+            check_newer_articles=is_fallback_schedule,
+        )
+        if existing_article and not args.force and not args.dry_run:
+            print(
+                f"[INFO] 定時配信枠 ({slot_dt_jst.strftime('%Y-%m-%d %H:%M')} JST) は既に配信済みのためスキップします: {existing_article.name}"
+            )
+            return 0
+
+        delta_sec = (now_jst - slot_dt_jst).total_seconds()
+        if -30 * 60 <= delta_sec <= 20 * 60 or args.dry_run:
+            publish_dt_jst = slot_dt_jst
+            print(
+                f"[INFO] 定時配信枠 ({scheduled_slot}) に合わせて記事公開時刻を {publish_dt_jst.isoformat(timespec='seconds')} に設定します。"
+            )
+        else:
+            print(
+                f"[INFO] 定時配信枠 ({scheduled_slot}) から離れた時刻に起動したため、実時刻 {publish_dt_jst.isoformat(timespec='seconds')} を記録します。"
+            )
 
     recent_digest = build_recent_topics_digest(args.output_dir)
     if recent_digest:
         print(
             f"[INFO] 直近記事から重複排除用ダイジェストを抽出しました ({len(recent_digest)} 文字)"
         )
-    user_prompt = build_user_prompt(now_jst, recent_digest)
+    user_prompt = build_user_prompt(publish_dt_jst, recent_digest)
 
     if args.dry_run:
         print("[INFO] --dry-run モードで実行します（API呼び出しおよびファイル書き込みは行いません）。")
@@ -712,7 +833,7 @@ def main() -> int:
             print("-" * 72)
             print(recent_digest)
             print("-" * 72)
-        response = build_dry_run_mock_response(now_jst)
+        response = build_dry_run_mock_response(publish_dt_jst)
     else:
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
@@ -733,7 +854,7 @@ def main() -> int:
         )
 
     raw_meta, raw_body = parse_frontmatter_and_body(response.text)
-    frontmatter, normalized_body = normalize_metadata(raw_meta, raw_body, now_jst)
+    frontmatter, normalized_body = normalize_metadata(raw_meta, raw_body, publish_dt_jst)
 
     sources, chunk_to_source_num, supports, search_queries = extract_grounding_data(response)
     if search_queries:
@@ -748,7 +869,7 @@ def main() -> int:
     )
     markdown_doc = build_markdown_document(frontmatter, final_body)
 
-    filename = f"{now_jst.strftime('%Y-%m-%d-%H%M')}.md"
+    filename = f"{publish_dt_jst.strftime('%Y-%m-%d-%H%M')}.md"
     output_path = args.output_dir / filename
 
     if args.dry_run:

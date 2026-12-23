@@ -1,0 +1,13 @@
+{
+  "name": "chronowire-jp-cron",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Punctual Cloudflare Cron Worker to dispatch ChronoWire JP GitHub Actions updates for exact 07:00 and 16:00 JST reflection",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.14.0"
+  }
+}

@@ -1,16 +1,21 @@
 name: Update News with Gemini API
 
 on:
-  # 1日2回定時実行（UTC指定 -> 日本時間 JST = UTC + 9時間）
-  # - UTC 22:00（前日） = JST 07:00（朝刊便）
-  # - UTC 07:00（当日） = JST 16:00（夕刊便）
+  # 1日2回定時実行のバックアップ（UTC指定 -> 日本時間 JST = UTC + 9時間）
+  # Gemini記事生成（約2分）＋Cloudflare Pagesビルド（約55秒）を見越し、定刻4分前に起動します。
+  # ※GitHub標準の schedule は共有キュー遅延が発生するため、定刻ジャスト起動の本命は cron-worker/（workflow_dispatch）を使用します。
+  #   既に cron-worker 側で同枠の記事が生成済みの場合は、後から遅延起動した schedule ジョブはAPIを呼ばず即座にスキップします。
   schedule:
-    - cron: '0 22 * * *'
-    - cron: '0 7 * * *'
+    - cron: '56 21 * * *' # JST 06:56 起動 -> 07:00 ジャスト公開（朝刊便）
+    - cron: '56 6 * * *'  # JST 15:56 起動 -> 16:00 ジャスト公開（夕刊便）
 
-  # GitHub Actions 画面または外部スケジューラ（API）からの実行に対応
+  # 外部定刻スケジューラ（Cloudflare Cron Worker 等）および GitHub Actions 画面からの手動実行に対応
   workflow_dispatch:
     inputs:
+      scheduled_slot:
+        description: '定時配信枠（07:00 または 16:00。手動で今すぐテスト実行する場合は空欄のままにしてください）'
+        required: false
+        default: ''
       gemini_model:
         description: '使用するGeminiモデル名（空欄の場合はスクリプト内のデフォルト gemini-helium を使用）'
         required: false
@@ -53,6 +58,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.gemini_model }}
           GEMINI_THINKING_LEVEL: ${{ inputs.thinking_level }}
+          SCHEDULED_SLOT: ${{ inputs.scheduled_slot }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           if [ -z "${GEMINI_MODEL}" ]; then
             unset GEMINI_MODEL
@@ -62,7 +70,11 @@ jobs:
           fi
           python scripts/fetch_news.py
 
-      - name: Commit and push generated news (skip if no changes)
+      - name: Commit and push generated news (synchronized for exact-hour reflection)
+        env:
+          SCHEDULED_SLOT: ${{ inputs.scheduled_slot }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -76,5 +88,36 @@ jobs:
 
           NOW_JST=$(TZ=Asia/Tokyo date +'%Y-%m-%d %H:%M JST')
           git commit -m "chore(news): add automated news digest (${NOW_JST})"
+
+          # 定時枠の事前生成が早く完了した場合、Cloudflare Pages のビルド時間（約50〜55秒）を逆算して
+          # 定刻（07:00 / 16:00 JST）の55秒前（06:59:05 / 15:59:05 JST）に合わせて push する
+          python3 - <<'PY'
+          import os
+          import time
+          from datetime import datetime, timedelta, timezone
+
+          JST = timezone(timedelta(hours=9))
+          slot = os.environ.get("SCHEDULED_SLOT", "").strip()
+          if not slot and os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+              slot = {
+                  "56 21 * * *": "07:00",
+                  "56 6 * * *": "16:00",
+              }.get(os.environ.get("GITHUB_EVENT_SCHEDULE", "").strip(), "")
+
+          if slot in ("07:00", "16:00"):
+              hour, minute = map(int, slot.split(":"))
+              now = datetime.now(JST)
+              target_slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+              push_at = target_slot - timedelta(seconds=55)
+              wait_sec = (push_at - now).total_seconds()
+              if 0 < wait_sec <= 210:
+                  print(
+                      f"[INFO] {slot} JST ジャストに本番サイトへ反映させるため、"
+                      f"{wait_sec:.1f}秒待機してから push します（目標 push 時刻: {push_at.strftime('%H:%M:%S')} JST）...",
+                      flush=True,
+                  )
+                  time.sleep(wait_sec)
+          PY
+
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin HEAD:"${GITHUB_REF_NAME}"

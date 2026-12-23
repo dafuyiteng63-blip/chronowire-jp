@@ -19,7 +19,11 @@ Gemini API（**Google検索グラウンディング / Google Search Grounding** 
 .
 ├── .github/
 │   └── workflows/
-│       └── update-news.yml       # 1日3回定時実行 (cron) + 手動実行 (workflow_dispatch)
+│       └── update-news.yml       # 1日2回定時更新 + 定刻反映同期 (workflow_dispatch / schedule)
+├── cron-worker/                  # 定刻ジャスト起動用 Cloudflare Cron Worker（無料枠）
+│   ├── src/index.mjs             # 06:56 / 15:56 JST に workflow_dispatch を呼び出すハンドラ
+│   ├── package.json
+│   └── wrangler.jsonc            # Cron Triggers 設定 ('56 21 * * *', '56 6 * * *')
 ├── public/
 │   └── favicon.svg               # サイトアイコン
 ├── scripts/
@@ -151,12 +155,13 @@ GitHub Actions から Gemini API を安全に呼び出すため、リポジト�
 4. 右側の **[Run workflow]** ドロップダウンを開き、緑色の **[Run workflow]** ボタンを押して手動実行（`workflow_dispatch`）をテストします。
 5. ジョブが緑色のチェック（成功）になり、`src/content/news/` に新しい `YYYY-MM-DD-HHMM.md` が自動コミットされていれば完了です。
 
-> **定時実行スケジュールについて**  
-> `.github/workflows/update-news.yml` では毎日2回（朝・夕）、以下の時刻に自動実行されるよう設定しています。
-> - **JST 07:00**（UTC `22:00` / cron: `'0 22 * * *'`）— 朝刊便
-> - **JST 16:00**（UTC `07:00` / cron: `'0 7 * * *'`）— 夕刊便
+> **定時実行スケジュールと定刻ジャスト反映の仕組み**  
+> 本プロジェクトでは **毎日 07:00 / 16:00（JST）ジャスト** に本番サイトの更新が完了するよう、以下の3段階で制御しています。
+> 1. **定刻4分前の事前起動**：**JST 06:56**（UTC `21:56` / `'56 21 * * *'`）および **JST 15:56**（UTC `06:56` / `'56 6 * * *'`）にジョブを開始し、Gemini API による検索・執筆（約1.5〜2.5分）を事前に完了させます。
+> 2. **公開タイムスタンプの定刻固定**：記事ファイル名（`YYYY-MM-DD-0700.md` / `YYYY-MM-DD-1600.md`）および記事日時は `07:00` / `16:00` ジャストに揃えられ、遅れて起動したバックアップ `schedule` ジョブの二重実行も自動スキップされます。
+> 3. **Cloudflare Pages ビルド時間を逆算した定刻同期 push**：記事生成が早く終わった場合でも定刻55秒前（`06:59:05` / `15:59:05` JST）まで待機してから `git push` するため、Cloudflare Pages のビルド完了（約50〜55秒）が **07:00 / 16:00 ジャスト** に揃います。
 >
-> ※GitHub Actions 標準の `schedule`（cron）は共有キューの混雑状況により数十分〜数時間遅延して起動する場合があります。分単位で正確な時刻（7:00 / 16:00 ジャスト）に起動したい場合は、Cloudflare Workers の Cron Triggers や `cron-job.org` などの外部無料スケジューラから GitHub REST API の `workflow_dispatch` エンドポイントを叩く構成（その際は `update-news.yml` の `schedule:` をコメントアウト）に切り替えることで秒単位の定刻実行が可能です。
+> ※GitHub Actions 標準の `on: schedule` は共有キューの混雑で数時間の遅延が起きるため、下記の **④ Cloudflare Cron Worker** を有効化することで秒単位の定刻起動になります。
 
 ---
 
@@ -191,6 +196,41 @@ GitHub リポジトリに新しいニュース記事（`.md`）がコミット�
 
 1. **[Save and Deploy]** をクリックすると初回ビルドが開始され、1〜2分ほどで `https://<プロジェクト名>.pages.dev` にサイトが公開されます。
 2. 以降は GitHub Actions が1日2回 `src/content/news/YYYY-MM-DD-HHMM.md` を自動コミット＆プッシュするたびに、Cloudflare Pages が変更を検知して自動的に再ビルド・エッジ配信を更新します。
+
+---
+
+## ④ 定刻ジャスト反映（07:00 / 16:00 JST）の有効化手順（Cloudflare Cron Worker）
+
+GitHub Actions 標準の `schedule` は数時間の起動遅延が発生するため、リポジトリ同梱の [`cron-worker/`](./cron-worker/) を Cloudflare Workers（無料枠）にデプロイして `workflow_dispatch` API を定刻呼び出しします。
+
+### ステップ 1：GitHub の Fine-grained Personal Access Token を発行
+
+1. GitHub の **[Fine-grained personal access tokens 作成画面](https://github.com/settings/personal-access-tokens/new)** を開きます。
+2. 以下のように最小権限で設定して **[Generate token]** を押し、表示されたトークン（`github_pat_...`）をコピーします。
+   - **Token name**：`chronowire-jp-cron`
+   - **Expiration**：任意（例：1年 / No expiration）
+   - **Repository access**：**Only select repositories** を選び、`chronowire-jp` を選択
+   - **Permissions** > **Repository permissions** > **Actions**：**Read and write** を選択（他はすべてアクセス権なしでOK）
+
+### ステップ 2：Cloudflare Workers に `cron-worker` をデプロイ
+
+1. Cloudflare ダッシュボードの **[Workers & Pages]** > **[Create application]** を開きます。
+2. **Workers** タブのまま **[Import a repository]** を選択し、`chronowire-jp` リポジトリを選びます。
+3. 設定画面で以下を入力して **[Create and deploy]** をクリックします（[`cron-worker/wrangler.jsonc`](./cron-worker/wrangler.jsonc) の Cron 設定 `56 21 * * *` / `56 6 * * *` が自動登録されます）。
+   - **Project name**：`chronowire-jp-cron`
+   - **Build command**：空欄のまま
+   - **Deploy command**：`npx wrangler deploy`（デフォルトのまま）
+   - **Advanced settings** を開き、**Root directory** に `cron-worker` と入力
+
+### ステップ 3：Worker に `GITHUB_PAT` シークレットを登録
+
+1. デプロイされた `chronowire-jp-cron` の管理画面で **[Settings]** タブを開きます。
+2. **Variables and Secrets** の **[+ Add]** をクリックします。
+3. 以下を入力して **[Deploy]**（保存）します。
+   - **Type**：`Secret`
+   - **Variable name**：`GITHUB_PAT`
+   - **Value**：ステップ1で発行した GitHub トークン（`github_pat_...`）
+4. 発行された `*.workers.dev` のURLにアクセスし、`"github_pat_configured": true` と表示されれば設定完了です。
 
 ---
 
